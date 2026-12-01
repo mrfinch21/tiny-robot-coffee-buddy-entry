@@ -1,76 +1,91 @@
-// "Morning Brew Buddy" — Tiny Robot Coffee Buddy Art Jam entry (Node 22, stdlib only).
-// A tiny cream-and-teal robot in a red knitted scarf, holding a steaming cup
-// of coffee with both hands in warm morning light. The picture is the
-// entry.png beside this file, generated for this bounty; this program copies
-// it, byte for byte, to /output/entry.png. It takes no network and no input,
-// so every run writes the same bytes.
+// Morning Brew Buddy — entry for the Tiny Robot Coffee Buddy Art Jam.
+// The artwork is a small cream-and-teal robot in a red scarf, beaming while
+// it cradles a steaming mug of coffee with both hands. That picture lives
+// next to this file as entry.png; all this program does is place an exact
+// copy of it at /output/entry.png. There is no network use, no randomness
+// and no input, so repeated runs produce the identical file every time.
 //
-// Outside the grader, MAKEFUN_OUTPUT_DIR stands in for /output:
+// To try it outside the grading harness, point the output elsewhere:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const source = join(here, 'entry.png');
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const target = join(outDir, 'entry.png');
+// The competition gate's ceilings for the finished picture.
+const MAX_BYTES = 1024 * 1024;
+const MAX_SIDE = 1024;
 
-// Fail fast on a corrupt or wrong-sized source instead of copying it blind:
-// the gate refuses anything that is not a whole PNG/JPEG at most 1 MiB and
-// 1024 by 1024, so a bad source should stop the run here, loudly.
-const sourceHead = readFileSync(source);
-const sourceDims = pngDims(sourceHead.subarray(0, Math.min(sourceHead.length, 33)));
-if (!sourceDims) throw new Error(`main.ts: ${source} is not a readable PNG`);
-if (sourceHead.length > 1048576) throw new Error(`main.ts: ${source} is ${sourceHead.length} bytes (max 1048576)`);
-if (sourceDims[0] > 1024 || sourceDims[1] > 1024) {
-  throw new Error(`main.ts: ${source} is ${sourceDims[0]}x${sourceDims[1]} (max 1024x1024)`);
+// The eight bytes every PNG file starts with.
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+const picturePath = join(scriptDir, 'entry.png');
+const destinationDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const destinationPath = join(destinationDir, 'entry.png');
+
+run();
+
+function run(): void {
+  if (!existsSync(picturePath)) {
+    throw new Error(`missing picture: ${picturePath} does not exist`);
+  }
+
+  const picture = readFileSync(picturePath);
+  const size = inspectPng(picture);
+
+  const problems = checkGate(picture.length, size);
+  if (problems.length > 0) {
+    throw new Error(`picture fails the gate: ${problems.join('; ')}`);
+  }
+
+  mkdirSync(destinationDir, { recursive: true });
+  copyFileSync(picturePath, destinationPath);
+
+  const before = digest(picture);
+  const after = digest(readFileSync(destinationPath));
+  if (before !== after) {
+    throw new Error(`copy mismatch: ${picturePath} and ${destinationPath} differ`);
+  }
+
+  const written = statSync(destinationPath).size;
+  console.log(`wrote ${destinationPath}`);
+  console.log(`picture: ${size.width}x${size.height} PNG, ${written} bytes`);
+  console.log(`sha256: ${after}`);
+  console.log(`gate: ${MAX_SIDE}x${MAX_SIDE} max, ${MAX_BYTES} bytes max — within limits`);
 }
 
-mkdirSync(outDir, { recursive: true });
-copyFileSync(source, target);
-
-// Verify the copy is byte-identical: hash both files and compare.
-const sha = (p: string): string => createHash('sha256').update(readFileSync(p)).digest('hex');
-const fromHash = sha(source);
-const toHash = sha(target);
-if (fromHash !== toHash) throw new Error(`main.ts: copy mismatch: ${source} != ${target}`);
-console.log(`main.ts: wrote ${target} (${sourceDims[0]}x${sourceDims[1]}, ${readFileSync(target).length} bytes, sha256 ${toHash})`);
-
-// The gate's limits: at most 1 MiB and 1024 by 1024 pixels.
-// The gate, not this program, refuses a picture past them; this check only
-// reports on stderr so a local run shows a problem before you submit.
-for (const line of gateWarnings(source)) console.error(line);
-
-/** Each gate limit the picture at `path` is past, one line each. */
-function gateWarnings(path: string): string[] {
-  const fd = openSync(path, 'r');
-  let bytes: number;
-  let head: Buffer;
-  try {
-    bytes = fstatSync(fd).size;
-    head = Buffer.alloc(Math.min(bytes, 4 * 1024 * 1024));
-    head = head.subarray(0, readSync(fd, head, 0, head.length, 0));
-  } finally {
-    closeSync(fd);
+// Read the width and height out of a PNG's IHDR chunk. Anything that is
+// not a well-formed PNG, or is too short to hold the header, is refused
+// here with a plain message instead of being copied and failing later.
+function inspectPng(bytes: Buffer): { width: number; height: number } {
+  if (bytes.length < 33) {
+    throw new Error(`picture is only ${bytes.length} bytes — too short for a PNG header`);
   }
-  const problems: string[] = [];
-  if (bytes > 1048576) problems.push(`entry.png is ${bytes} bytes (max 1048576)`);
-  const dims = pngDims(head);
-  if (dims && (dims[0] > 1024 || dims[1] > 1024)) {
-    problems.push(`entry.png is ${dims[0]}x${dims[1]} (max 1024x1024)`);
+  for (let i = 0; i < PNG_SIGNATURE.length; i++) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) {
+      throw new Error('picture is not a PNG (bad signature)');
+    }
   }
-  if (!dims) problems.push('entry.png is not a PNG I can read the size of');
-  return problems;
+  if (bytes.toString('ascii', 12, 16) !== 'IHDR') {
+    throw new Error('picture is not a PNG (first chunk is not IHDR)');
+  }
+  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
 }
 
-/** Width and height from a PNG header, or null when it is not a PNG. */
-function pngDims(head: Buffer): [number, number] | null {
-  const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  if (head.length < 24 || !head.subarray(0, 8).equals(pngMagic)) return null;
-  if (head.toString('ascii', 12, 16) !== 'IHDR') return null;
-  return [head.readUInt32BE(16), head.readUInt32BE(20)];
+// Every gate rule the finished picture has to satisfy, as readable lines.
+function checkGate(byteCount: number, size: { width: number; height: number }): string[] {
+  const failures: string[] = [];
+  if (byteCount > MAX_BYTES) {
+    failures.push(`${byteCount} bytes exceeds the ${MAX_BYTES}-byte cap`);
+  }
+  if (size.width > MAX_SIDE || size.height > MAX_SIDE) {
+    failures.push(`${size.width}x${size.height} exceeds the ${MAX_SIDE}x${MAX_SIDE} cap`);
+  }
+  return failures;
+}
+
+function digest(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex');
 }

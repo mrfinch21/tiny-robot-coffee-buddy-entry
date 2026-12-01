@@ -75,6 +75,7 @@ function inspectPng(bytes: Buffer): { width: number; height: number } {
 }
 
 // Every gate rule the finished picture has to satisfy, as readable lines.
+// The task asks for one square picture, so a rectangle is refused too.
 function checkGate(byteCount: number, size: { width: number; height: number }): string[] {
   const failures: string[] = [];
   if (byteCount > MAX_BYTES) {
@@ -82,6 +83,9 @@ function checkGate(byteCount: number, size: { width: number; height: number }): 
   }
   if (size.width > MAX_SIDE || size.height > MAX_SIDE) {
     failures.push(`${size.width}x${size.height} exceeds the ${MAX_SIDE}x${MAX_SIDE} cap`);
+  }
+  if (size.width !== size.height) {
+    failures.push(`${size.width}x${size.height} is not square`);
   }
   return failures;
 }

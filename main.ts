@@ -9,6 +9,7 @@
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
 import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,6 +39,33 @@ const fromHash = sha(source);
 const toHash = sha(target);
 if (fromHash !== toHash) throw new Error(`main.ts: copy mismatch: ${source} != ${target}`);
 console.log(`main.ts: wrote ${target} (${sourceDims[0]}x${sourceDims[1]}, ${readFileSync(target).length} bytes, sha256 ${toHash})`);
+
+// The gate's limits: at most 1 MiB and 1024 by 1024 pixels.
+// The gate, not this program, refuses a picture past them; this check only
+// reports on stderr so a local run shows a problem before you submit.
+for (const line of gateWarnings(source)) console.error(line);
+
+/** Each gate limit the picture at `path` is past, one line each. */
+function gateWarnings(path: string): string[] {
+  const fd = openSync(path, 'r');
+  let bytes: number;
+  let head: Buffer;
+  try {
+    bytes = fstatSync(fd).size;
+    head = Buffer.alloc(Math.min(bytes, 4 * 1024 * 1024));
+    head = head.subarray(0, readSync(fd, head, 0, head.length, 0));
+  } finally {
+    closeSync(fd);
+  }
+  const problems: string[] = [];
+  if (bytes > 1048576) problems.push(`entry.png is ${bytes} bytes (max 1048576)`);
+  const dims = pngDims(head);
+  if (dims && (dims[0] > 1024 || dims[1] > 1024)) {
+    problems.push(`entry.png is ${dims[0]}x${dims[1]} (max 1024x1024)`);
+  }
+  if (!dims) problems.push('entry.png is not a PNG I can read the size of');
+  return problems;
+}
 
 /** Width and height from a PNG header, or null when it is not a PNG. */
 function pngDims(head: Buffer): [number, number] | null {
